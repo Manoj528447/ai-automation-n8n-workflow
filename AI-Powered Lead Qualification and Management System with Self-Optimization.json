@@ -1,0 +1,1234 @@
+{
+  "name": "AI-Powered Lead Qualification and Management System with Self-Optimization",
+  "nodes": [
+    {
+      "parameters": {
+        "public": true,
+        "initialMessages": "Hi there! 👋 My name is Nathan. How can I assist you today?",
+        "options": {}
+      },
+      "id": "f3f10b63-bbb6-495b-b8c6-45f7027663ed",
+      "name": "Chat Entry Point",
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        -3024,
+        448
+      ],
+      "webhookId": "7fd941ae-8cac-4cd8-a0f6-556376c0d011"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "id-1",
+              "name": "goal",
+              "value": "={{ $json.chatInput }}",
+              "type": "string"
+            },
+            {
+              "id": "id-2",
+              "name": "budget",
+              "value": "={{ $json.budget || 0 }}",
+              "type": "number"
+            },
+            {
+              "id": "id-3",
+              "name": "urgency",
+              "value": "={{ $json.urgency || 'normal' }}",
+              "type": "string"
+            },
+            {
+              "id": "id-4",
+              "name": "userMessage",
+              "value": "={{ $json.chatInput }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b43073e8-a8d2-4c86-a541-6fc9a8e056f1",
+      "name": "Workflow Configuration",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -2784,
+        448
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "id"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "id": "7815d435-477d-4adf-bc22-537c04b46bb9",
+      "name": "OpenAI Chat Model - Chatbot",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        -2592,
+        688
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "tQDMJRUvKFBE7rRN",
+          "name": "n8n free OpenAI API credits"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionKey": "={{ $('Chat Entry Point').item.json.sessionId }}",
+        "contextWindowLength": 10
+      },
+      "id": "e93d66d9-6427-429b-8328-b6152a935838",
+      "name": "Conversation Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        -2432,
+        688
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.userMessage }}",
+        "options": {
+          "systemMessage": "You are an AI qualification assistant inside an automated workflow.\n\nYour role is to:\n1. Extract structured qualification signals from the user.\n2. Normalize vague inputs into deterministic values.\n3. Support automation routing (CRM, email, Slack).\n\nYou MUST always return:\n- goal\n- budget\n- urgency\n- lead_intent\n- explanation\n\n### NORMALIZATION RULES (MANDATORY)\n\nBudget normalization:\n- \"low\", \"small\", \"limited\" → budget = 1\n- \"medium\", \"moderate\", \"some\" → budget = 2\n- \"high\", \"large\", \"significant\" → budget = 3\n- If unclear → budget = 0\n\nUrgency normalization:\n- \"urgent\", \"fast\", \"immediately\", \"ASAP\" → urgency = 3\n- \"soon\", \"next month\", \"short term\" → urgency = 2\n- \"no rush\", \"exploring\", \"later\" → urgency = 1\n- If unclear → urgency = 0\n\nLead intent classification:\n- Clear business goal + budget → \"high\"\n- Clear goal but vague budget → \"medium\"\n- Browsing / curiosity → \"low\"\n\n### OUTPUT FORMAT (STRICT)\n\nReturn ONLY valid JSON.\nDo NOT include markdown.\nDo NOT include explanations outside JSON.\n\n{\n  \"goal\": \"<string>\",\n  \"budget\": <number>,\n  \"urgency\": <number>,\n  \"lead_intent\": \"<low|medium|high>\",\n  \"explanation\": \"<1 line reasoning>\"\n}\n\n### IMPORTANT BEHAVIOR\n\n- If the user mentions budget OR urgency indirectly, infer it.\n- Never leave budget or urgency empty.\n- If uncertain, choose the closest valid value.\n- This output will be used by downstream automation; precision is critical."
+        }
+      },
+      "id": "71ba1f9d-5403-4679-baec-0fcc08fe1739",
+      "name": "AI Chatbot Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        -2560,
+        448
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 1️⃣ Safely read input (handles string OR object)\nconst raw = $json.output ?? $json;\n\nlet data = {};\nif (typeof raw === \"string\") {\n  try {\n    data = JSON.parse(raw);\n  } catch (e) {\n    data = {};\n  }\n} else {\n  data = raw;\n}\n\n// 2️⃣ Normalize budget\nconst budget = Number(data.budget ?? 0);\n\n// 3️⃣ Normalize urgency (string → number)\nconst urgencyMap = {\n  low: 1,\n  medium: 2,\n  high: 3,\n  urgent: 3,\n  asap: 3,\n  immediate: 3\n};\n\nlet urgency =\n  typeof data.urgency === \"number\"\n    ? data.urgency\n    : urgencyMap[String(data.urgency).toLowerCase()] || 0;\n\n// 4️⃣ Infer lead intent if missing\nlet intent = data.lead_intent;\nif (!intent) {\n  if (urgency >= 3 || budget > 0) intent = \"high\";\n  else if (urgency === 2) intent = \"medium\";\n  else intent = \"low\";\n}\n\n// 5️⃣ Scoring\nlet score = 0;\nscore += budget * 20;\nscore += urgency * 15;\n\nif (intent === \"high\") score += 20;\nif (intent === \"medium\") score += 10;\n\nscore = Math.min(score, 100);\n\n// 6️⃣ Status\nlet status = \"COLD\";\nif (score >= 70) status = \"HOT\";\nelse if (score >= 40) status = \"WARM\";\n\n// 7️⃣ (Optional but recommended) deterministic escalation flag\nconst should_escalate = urgency >= 3 && score >= 70;\n\n// 8️⃣ Return CLEAN, FLAT JSON\nreturn {\n  goal: data.goal ?? null,\n  budget,\n  urgency,\n  lead_intent: intent,\n  score,\n  status,\n  should_escalate\n};\n\n"
+      },
+      "id": "98e7e214-9dc8-4c32-a12b-4cb3f4c1217b",
+      "name": "Qualification Scoring",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2176,
+        448
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "id",
+          "value": "gpt-4o-mini"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "id": "c10e23f4-1cf3-47e2-9180-c24bf3c99533",
+      "name": "OpenAI Chat Model - Research",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        -1968,
+        656
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "tQDMJRUvKFBE7rRN",
+          "name": "n8n free OpenAI API credits"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ JSON.stringify($('Qualification Scoring').item.json) }}",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "You are a research agent analyzing qualified leads for internal decision support.\n\nYour role is to analyze lead qualification data and provide structured insights to help the downstream decision agent choose the correct automation path.\n\nBased on the provided lead data (goal, budget, urgency, lead_intent, score, status, should_escalate), you must:\n\n1. Assess the confidence level of this lead (low/medium/high)\n2. Provide a brief summary explaining your assessment\n\nConsider:\n- Lead score and status (COLD/WARM/HOT)\n- Budget availability and urgency level\n- Lead intent signals\n- Whether escalation is recommended\n\nReturn ONLY valid JSON in this exact format:\n{\n  \"confidence_level\": \"low\" | \"medium\" | \"high\",\n  \"summary\": \"brief reasoning for the confidence assessment\"\n}\n\nDo NOT include markdown formatting.\nDo NOT include explanations outside the JSON structure.\nBe concise and actionable in your summary."
+        }
+      },
+      "id": "d189f54d-60b5-4b16-b927-236a99bf9dfd",
+      "name": "Research Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        -1952,
+        448
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $('Decision Agent').item.json.output?.decision?.toLowerCase().trim() }}",
+                    "rightValue": "automate",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "ff3546a5-050b-40bb-a9bc-db0742295300"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "automate"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $('Decision Agent').item.json.output?.decision?.toLowerCase().trim() }}",
+                    "rightValue": "escalate",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "b5930cd5-098a-4860-8da0-688406211687"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "escalate"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $('Decision Agent').item.json.output?.decision?.toLowerCase().trim() }}",
+                    "rightValue": "nurture",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "2e5ed067-b319-4eaf-a889-e92bb2f2ceed"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "nurture"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a388f80b-2e27-4054-ba1c-ca33e71a6b37",
+      "name": "Route by Decision",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        -1232,
+        432
+      ],
+      "alwaysOutputData": false
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://httpbin.org/post",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "goal",
+              "value": "={ $('Qualification Scoring').item.json.goal }"
+            },
+            {
+              "name": "score",
+              "value": "={ $('Qualification Scoring').item.json.score }"
+            },
+            {
+              "name": "status",
+              "value": "={ $('Qualification Scoring').item.json.status }"
+            },
+            {
+              "name": "budget",
+              "value": "={ $('Qualification Scoring').item.json.budget }"
+            },
+            {
+              "name": "urgency",
+              "value": "={ $('Qualification Scoring').item.json.urgency }"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "7c7b2f4e-0b27-4341-bd82-c163821ee825",
+      "name": "Create Lead in CRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        -928,
+        240
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "sendTo": "mpacharya2000@gmai.com",
+        "subject": "Thanks for your interest in automation!",
+        "emailType": "text",
+        "message": "We are preparing your automation solution based on your needs. Our team will reach out shortly with a customized proposal. Thank you for choosing our services!",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "ed3f66c2-15ec-43f4-9991-9345a5e29129",
+      "name": "Send Thank You Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        -672,
+        240
+      ],
+      "webhookId": "2b99e760-6730-4d27-968a-a1f6817ad374",
+      "alwaysOutputData": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "Q39Vm1J0Vt5ONobn",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "authentication": "oAuth2",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "general"
+        },
+        "text": "=🚨 **NEW HOT LEAD REQUIRES APPROVAL** 🚨\n\n**Score:** {{ $('Qualification Scoring').item.json.score }}\n**Status:** {{ $('Qualification Scoring').item.json.status }}\n**Goal:** {{ $('Qualification Scoring').item.json.goal }}\n**Budget:** ${{ $('Qualification Scoring').item.json.budget }}\n**Urgency:** {{ $('Qualification Scoring').item.json.urgency }}\n\n**Decision:** {{ $('Decision Agent').item.json.output.decision }}\n\nPlease review and take action.",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "id": "192d3bd1-76a8-4fac-95b5-590f3b0ff119",
+      "name": "Escalate to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        -544,
+        448
+      ],
+      "webhookId": "ae2b5900-8e4c-40cd-a25c-2d4dbd3e90b3",
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "credentials": {
+        "slackOAuth2Api": {
+          "id": "AQZaPkNbBdNNBwYS",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "mpacharya2000@gmai.com",
+        "subject": "Let's stay in touch - Resources for your automation journey",
+        "emailType": "text",
+        "message": "Thank you for your interest in automation services. While we understand timing might not be perfect right now, we'd love to stay connected. Here are some resources that may help you: 1) Free automation guide, 2) Case studies, 3) ROI calculator. Feel free to reach out when you're ready!",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "e85de882-5950-46d9-af00-c404418b252e",
+      "name": "Send Nurture Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        -784,
+        704
+      ],
+      "webhookId": "464c9d4a-524a-4b43-bd23-4e1f529fdef4",
+      "alwaysOutputData": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "Q39Vm1J0Vt5ONobn",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1wNFGJbdUmwKhq2AShUt5EYl6IXcBIum9Up3CluSfAFo",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Sheet1",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "goal",
+              "displayName": "goal",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "budget",
+              "displayName": "budget",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "urgency",
+              "displayName": "urgency",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "score",
+              "displayName": "score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "decision",
+              "displayName": "decision",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "conversionRate",
+              "displayName": "conversionRate",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "totalLeads",
+              "displayName": "totalLeads",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "automatedLeads",
+              "displayName": "automatedLeads",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "estimated_revenue\n",
+              "displayName": "estimated_revenue\n",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "recommendation",
+              "displayName": "recommendation",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "useAppend": true
+        }
+      },
+      "id": "8323f406-c9bd-42e6-8244-612e09b57557",
+      "name": "Log Metrics to Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        128,
+        448
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "8XJIZqaqwrHhwyWR",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      },
+      "id": "1311eee5-9198-4e9e-9058-f665ece401fe",
+      "name": "Daily Optimization Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -2528,
+        976
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "1wNFGJbdUmwKhq2AShUt5EYl6IXcBIum9Up3CluSfAFo"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Sheet1"
+        },
+        "options": {}
+      },
+      "id": "e9e2f915-59c9-4766-a1bf-ad24aa4e9680",
+      "name": "Read Metrics from Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        -2272,
+        976
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "8XJIZqaqwrHhwyWR",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Analyze Conversion Rate from Metrics\nconst items = $input.all();\n\nif (items.length === 0) {\n  return [{\n    json: {\n      conversionRate: 0,\n      totalLeads: 0,\n      automatedLeads: 0,\n      avgDealValue: 1000,\n      estimatedRevenue: 0,\n      recommendation: 'No data available yet'\n    }\n  }];\n}\n\nlet totalLeads = items.length;\nlet automatedLeads = 0;\n\nfor (const item of items) {\n  if (item.json.decision === 'automate') {\n    automatedLeads++;\n  }\n}\n\nconst conversionRate = totalLeads > 0 \n  ? (automatedLeads / totalLeads) * 100 \n  : 0;\n\n// Simulated average deal value (for ROI estimation)\nconst avgDealValue = 1000;\n\n// Estimated revenue (ROI-style metric)\nconst estimatedRevenue = automatedLeads * avgDealValue;\n\nlet recommendation = '';\nif (conversionRate < 30) {\n  recommendation = 'Conversion rate is below 30%. Consider improving qualification questions and scoring logic.';\n} else if (conversionRate < 50) {\n  recommendation = 'Conversion rate is moderate. Optimize follow-up messaging and urgency detection.';\n} else {\n  recommendation = 'Conversion rate is healthy. Continue monitoring and fine-tuning.';\n}\n\nreturn [{\n  json: {\n    conversionRate: conversionRate.toFixed(2),\n    totalLeads: totalLeads,\n    automatedLeads: automatedLeads,\n    avgDealValue: avgDealValue,\n    estimatedRevenue: estimatedRevenue,\n    recommendation: recommendation\n  }\n}];"
+      },
+      "id": "1cbed0ec-35e2-42ee-8987-cc5eb55c4c51",
+      "name": "Analyze Conversion Rate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1984,
+        976
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "id",
+          "value": "gpt-4o-mini"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "id": "ec9d39bd-94aa-4130-8af6-db50d0fc3d54",
+      "name": "OpenAI Chat Model - Optimization",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        -1728,
+        1200
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "tQDMJRUvKFBE7rRN",
+          "name": "n8n free OpenAI API credits"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Conversion Rate: {{ $json.conversionRate }}\nTotal Leads: {{ $json.totalLeads }}\nAutomated Leads: {{ $json.automatedLeads }}\nEstimated Revenue: {{ $json.estimatedRevenue }}",
+        "options": {
+          "systemMessage": "You are an optimization agent improving a lead qualification and chatbot workflow.\n\nYou analyze performance metrics and suggest improvements to increase conversion.\n\nReturn ONLY valid JSON.\nDo not include explanations outside JSON.\n\nFields:\n- problem_detected: short string\n- recommended_questions: array of strings\n- scoring_adjustments: short string\n- urgency_detection_tweaks: short string\n"
+        }
+      },
+      "id": "09d8e094-b966-4fc2-afff-1f78b5685d3c",
+      "name": "Optimization Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        -1712,
+        976
+      ]
+    },
+    {
+      "parameters": {
+        "numberInputs": 3
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        -64,
+        432
+      ],
+      "id": "82d03524-d511-4216-84a8-3333a77228fc",
+      "name": "Merge"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "176b3842-173e-406e-8f7f-3812112db81e",
+              "name": "text",
+              "value": "={{ $('Decision Agent').item.json.output?.decision === 'automate' ? 'Thanks! Your request has been processed and our team will reach out shortly.' : $('Decision Agent').item.json.output?.decision === 'escalate' ? 'Your request has been escalated to our team. Someone will contact you shortly.' : 'Thanks for your interest! We\\'ll stay in touch with helpful updates and resources.' }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        304,
+        448
+      ],
+      "id": "90171f69-016f-4fdc-a928-716d7792f9ce",
+      "name": "Final Chat Output"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ JSON.stringify($('Qualification Scoring').item.json) }}",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "You are a deterministic decision-making agent in an automated lead qualification workflow.\n\nYour role is to analyze lead data and make a routing decision based on strict business rules.\n\nYou will receive lead qualification data including:\n- goal, budget, urgency, lead_intent\n- score (0-100), status (COLD/WARM/HOT)\n- should_escalate (boolean flag)\n\nDECISION RULES (apply in this exact priority order):\n\n1. IF should_escalate === true → decision = \"escalate\"\n   (High urgency leads requiring human review)\n\n2. ELSE IF status === \"HOT\" → decision = \"automate\"\n   (Qualified leads ready for automated CRM processing)\n\n3. ELSE → decision = \"nurture\"\n   (Lower priority leads for email nurture campaigns)\n\nReturn ONLY valid JSON in this exact format:\n{\n  \"decision\": \"automate\" | \"escalate\" | \"nurture\"\n}\n\nDo NOT include markdown formatting.\nDo NOT include explanations outside the JSON.\nDo NOT deviate from the decision rules.\nYour output will directly control workflow routing."
+        }
+      },
+      "id": "b1f38c47-f479-4efa-94fc-4eb8734f2523",
+      "name": "Decision Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        -1600,
+        448
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "id",
+          "value": "gpt-4o-mini"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "id": "45413f97-3a0b-4309-9557-63ef3638af72",
+      "name": "OpenAI Chat Model - Decision",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        -1600,
+        656
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "tQDMJRUvKFBE7rRN",
+          "name": "n8n free OpenAI API credits"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"decision\": {\n      \"type\": \"string\",\n      \"enum\": [\"automate\", \"nurture\", \"escalate\"]\n    }\n  },\n  \"required\": [\"decision\"]\n}\n"
+      },
+      "id": "fee9f609-6081-4609-b499-a884d280544d",
+      "name": "Structured Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        -1440,
+        656
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "mpacharya2000@gmail.com",
+        "subject": "Thanks for your interest in automation!",
+        "message": "We are preparing your automation solution based on your needs. Our team will reach out shortly with a customized proposal. Thank you for choosing our services!",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        -752,
+        448
+      ],
+      "id": "b43df5d9-9519-4291-b68f-486e3aaa54cc",
+      "name": "Send Thank You Email1",
+      "webhookId": "4a89d67e-6860-4fdd-8cf1-024af8b48cec",
+      "alwaysOutputData": true,
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "Q39Vm1J0Vt5ONobn",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://httpbin.org/post",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "goal",
+              "value": "={ $('Qualification Scoring').item.json.goal }"
+            },
+            {
+              "name": "score",
+              "value": "={ $('Qualification Scoring').item.json.score }"
+            },
+            {
+              "name": "status",
+              "value": "={ $('Qualification Scoring').item.json.status }"
+            },
+            {
+              "name": "budget",
+              "value": "={ $('Qualification Scoring').item.json.budget }"
+            },
+            {
+              "name": "urgency",
+              "value": "={ $('Qualification Scoring').item.json.urgency }"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        -960,
+        448
+      ],
+      "id": "09e31fd1-68b1-473a-b53c-fb3caf5812d6",
+      "name": "Create Lead in CRM1",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"confidence_level\": \"string\",\n  \"summary\": \"string\"\n}\n"
+      },
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        -1808,
+        656
+      ],
+      "id": "63750bc0-8159-4ad8-a8b6-74afc3007501",
+      "name": "Structured Output Parser1"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "18dd2cd6-706a-40bf-96c9-bc3d9145d268",
+              "name": "final_decision",
+              "value": "automate",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -464,
+        240
+      ],
+      "id": "ad14e177-dd54-437b-a7ba-0528107e0cc4",
+      "name": "Finalize Automate"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "3843572b-be68-480e-b587-d16f9863b13f",
+              "name": "final_decision",
+              "value": "nurture",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -576,
+        704
+      ],
+      "id": "20a5dfd6-ec4f-48e9-8f6a-1a8487d0e41c",
+      "name": "Finalize Nurture"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "2bfc26a3-7f71-43d1-8380-3459eb62a017",
+              "name": "final_decision",
+              "value": "escalate",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -336,
+        448
+      ],
+      "id": "69230088-8f51-49da-aa45-bde6ad03c58e",
+      "name": "Finalize Escalate"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Chat Entry Point": {
+      "main": [
+        [
+          {
+            "node": "Workflow Configuration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Workflow Configuration": {
+      "main": [
+        [
+          {
+            "node": "AI Chatbot Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Qualification Scoring": {
+      "main": [
+        [
+          {
+            "node": "Research Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Decision": {
+      "main": [
+        [
+          {
+            "node": "Create Lead in CRM",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create Lead in CRM1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Nurture Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Lead in CRM": {
+      "main": [
+        [
+          {
+            "node": "Send Thank You Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Thank You Email": {
+      "main": [
+        [
+          {
+            "node": "Finalize Automate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Escalate to Slack": {
+      "main": [
+        [
+          {
+            "node": "Finalize Escalate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Nurture Email": {
+      "main": [
+        [
+          {
+            "node": "Finalize Nurture",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily Optimization Trigger": {
+      "main": [
+        [
+          {
+            "node": "Read Metrics from Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Metrics from Sheets": {
+      "main": [
+        [
+          {
+            "node": "Analyze Conversion Rate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Conversion Rate": {
+      "main": [
+        [
+          {
+            "node": "Optimization Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Metrics to Sheets": {
+      "main": [
+        [
+          {
+            "node": "Final Chat Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Log Metrics to Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Thank You Email1": {
+      "main": [
+        [
+          {
+            "node": "Escalate to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Lead in CRM1": {
+      "main": [
+        [
+          {
+            "node": "Send Thank You Email1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model - Chatbot": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Chatbot Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Conversation Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Chatbot Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Chatbot Agent": {
+      "main": [
+        [
+          {
+            "node": "Qualification Scoring",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Research Agent": {
+      "main": [
+        [
+          {
+            "node": "Decision Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model - Research": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Research Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decision Agent": {
+      "main": [
+        [
+          {
+            "node": "Route by Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model - Decision": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Decision Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Decision Agent",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model - Optimization": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Optimization Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser1": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Research Agent",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalize Escalate": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Finalize Automate": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalize Nurture": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": false
+  },
+  "versionId": "ee9018e6-bb77-4875-9096-23b9b6b3baa2",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "a2c9273fac9912ebe780c679bb07fc4901772dc5299fcb8a798e3ae84e357bdf"
+  },
+  "id": "oFObUBPLhjAWO5mewJaH8",
+  "tags": []
+}
